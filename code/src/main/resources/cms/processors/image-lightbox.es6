@@ -1,6 +1,8 @@
 const portalLib = require("/lib/xp/portal");
-const imageLib = require("/lib/image");
 const i18nLib = require("/lib/xp/i18n");
+
+const LIGHTBOX_IMAGE_WIDTH = 1024;
+const LIGHTBOX_IMAGE_QUALITY = 70;
 
 exports.responseProcessor = function (req, res) {
   if (req.mode !== "live" && req.mode !== "preview") {
@@ -24,44 +26,54 @@ exports.responseProcessor = function (req, res) {
   // Define our regular expressions
   const figuresRegex = /<figure\s+[^>]*class="[^"]*editor-image-lightbox[^"]*"[^>]*>[\s\S]*?<\/figure>/g;
   const imageUrlRegex = /(src=")(.*?)(")/;
-  const imageIdRegex = /(\/_\/image\/)(.*?)(:)/;
+  // XP 7 serves images from /_/image/<id>:<hash>/, XP 8 from /_/media:image/<project>/<id>:<hash>/
+  const imageIdRegex = /\/_\/(?:media:)?image\/(?:[^/]+\/)?([^/:]+):/;
 
   // Find all figures with the editor-image-lightbox-class and put them in an array
   const figures = res.body.match(figuresRegex);
 
   if (figures) { // Only proceed if there are image lightboxes on the page
     /* Example figure HTML before we modify it:
-      <figure class="captioned editor-align-center" style="margin: auto; width: 60%;"><img alt="Some alt text" src="_/image/[content-id:attachment-id]/width-768/filename.jpg" style="width:100%">
+      <figure class="captioned editor-align-center" style="margin: auto; width: 60%;"><img alt="Some alt text" src="/_/media:image/project/[content-id:attachment-id]/width-768/filename.jpg" style="width:100%">
         <figcaption>The caption</figcaption>
       </figure>
     */
     // Generate high-res images for the modal to use
     const lightboxFigures = figures
-      .map((figure) => ({
-        figure: figure,
-        url: figure.match(imageUrlRegex)[2],
-        id: figure.match(imageIdRegex)[2],
-        image: imageLib.create({
-          key: figure.match(imageIdRegex)[2],
-          scale: "width(2048)", // TODO: Consider allowing adjusting these parameters in app config
-          filter: "",
-          format: "jpg",
-          quality: "70",
-          responsive: true
-        })
-      }));
+      .map((figure) => {
+        const urlMatch = figure.match(imageUrlRegex);
+        const idMatch = figure.match(imageIdRegex);
+
+        if (!urlMatch || !idMatch) {
+          return null; // Not a recognised image URL; leave this figure untouched
+        }
+
+        return {
+          figure: figure,
+          url: urlMatch[2],
+          id: idMatch[1],
+          imageUrl: portalLib.imageUrl({
+            id: idMatch[1],
+            scale: `width(${LIGHTBOX_IMAGE_WIDTH})`,
+            filter: "",
+            format: "jpg",
+            quality: LIGHTBOX_IMAGE_QUALITY
+          })
+        };
+      })
+      .filter((figure) => figure !== null);
 
     // Loop through all figures and modify the page HTML so the modal can use a high-res image instead of the thumbnail
     lightboxFigures.forEach((figure) => {
       /* After modification, the HTML should look something like this:
-        <figure class="captioned editor-align-center editor-image-lightbox" style="margin: auto; width: 60%;"><img alt="Some alt text" src="_/image/[content-id:attachment-id]/width-768/filename.jpg" tabindex="0" data-lightboximagesrc="_/image/[content-id:attachment-id]/width-2048/filename.jpg?quality=70" style="width:100%">
+        <figure class="captioned editor-align-center editor-image-lightbox" style="margin: auto; width: 60%;"><img alt="Some alt text" src="/_/media:image/project/[content-id:attachment-id]/width-768/filename.jpg" tabindex="0" data-lightboximagesrc="/_/media:image/project/[content-id:attachment-id]/width-1024/filename.jpg?quality=70" style="width:100%">
           <figcaption>The caption</figcaption>
           <svg class="lightbox-fullscreen-icon" aria-hidden="true" xmlns="http://www.w3.org/2000/svg" viewBox="0 -960 960 960"><path d="M200-200v-240h80v160h160v80H200Zm480-320v-160H520v-80h240v240h-80Z"/></svg>
         </figure>
       */
       const svgIcon = "<svg class=\"lightbox-fullscreen-icon\" aria-hidden=\"true\" xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 -960 960 960\"><path d=\"M200-200v-240h80v160h160v80H200Zm480-320v-160H520v-80h240v240h-80Z\"/></svg>";
       const modifiedFigure = figure.figure
-        .replace(`src="${figure.url}"`, `src="${figure.url}" tabindex="0" data-lightboximagesrc="${figure.image.src}"`)
+        .replace(`src="${figure.url}"`, `src="${figure.url}" tabindex="0" data-lightboximagesrc="${figure.imageUrl}"`)
         .replace("</figure>", `${svgIcon}</figure>`);
       res.body = res.body.replace(figure.figure, modifiedFigure);
     });
